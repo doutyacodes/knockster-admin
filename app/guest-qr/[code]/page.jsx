@@ -2,7 +2,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   QrCode,
   Clock,
@@ -15,6 +15,8 @@ import {
   CheckCircle,
   Lock,
   KeyRound,
+  Phone,
+  Sparkles,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import QRCodeLib from 'qrcode';
@@ -30,9 +32,10 @@ export default function GuestQRPage({ params }) {
   const [securityLayer, setSecurityLayer] = useState(null);
   
   // L2 OTP State
-  const [otpInput, setOtpInput] = useState('');
+  const [otpGenerated, setOtpGenerated] = useState(false);
+  const [displayOtp, setDisplayOtp] = useState('');
   const [otpVerified, setOtpVerified] = useState(false);
-  const [verifyingOtp, setVerifyingOtp] = useState(false);
+  const [pollingOtp, setPollingOtp] = useState(false);
   
   // L1 Dynamic QR State
   const [countdown, setCountdown] = useState(60);
@@ -67,6 +70,18 @@ export default function GuestQRPage({ params }) {
     return () => clearInterval(timer);
   }, [securityLayer]);
 
+  // L2: Poll for OTP generation every 3 seconds
+  useEffect(() => {
+    if (securityLayer !== 'L2' || otpVerified || otpGenerated) return;
+
+    setPollingOtp(true);
+    const pollInterval = setInterval(async () => {
+      await checkOtpStatus();
+    }, 3000); // Poll every 3 seconds
+
+    return () => clearInterval(pollInterval);
+  }, [securityLayer, otpVerified, otpGenerated]);
+
   const fetchInvitation = async () => {
     try {
       const res = await fetch(`/api/guest-access/search?code=${invitationCode}`);
@@ -78,6 +93,12 @@ export default function GuestQRPage({ params }) {
         // Check if OTP is already verified
         if (data.invitation.otp_verified) {
           setOtpVerified(true);
+        }
+        
+        // Check if OTP was generated
+        if (data.invitation.otp_code && !data.invitation.otp_verified) {
+          setOtpGenerated(true);
+          setDisplayOtp(data.invitation.otp_code);
         }
         
         // Fetch security layer from entity layers
@@ -100,6 +121,31 @@ export default function GuestQRPage({ params }) {
       toast.error('Failed to load invitation');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const checkOtpStatus = async () => {
+    try {
+      const res = await fetch(`/api/guest-access/otp-status?code=${invitationCode}`);
+      const data = await res.json();
+
+      if (data.otp_generated && !otpGenerated) {
+        setOtpGenerated(true);
+        setDisplayOtp(data.otp_code);
+        toast.success('Security has generated your OTP!', {
+          icon: '🔑',
+          duration: 5000,
+        });
+      }
+
+      if (data.otp_verified && !otpVerified) {
+        setOtpVerified(true);
+        toast.success('OTP verified by security!', {
+          icon: '✅',
+        });
+      }
+    } catch (error) {
+      console.error('Failed to check OTP status:', error);
     }
   };
 
@@ -152,39 +198,6 @@ export default function GuestQRPage({ params }) {
       setQrCodeURL(qrURL);
     } catch (error) {
       console.error('QR generation error:', error);
-    }
-  };
-
-  const handleVerifyOTP = async () => {
-    if (!otpInput || otpInput.length !== 6) {
-      toast.error('Please enter a valid 6-digit OTP');
-      return;
-    }
-
-    setVerifyingOtp(true);
-    try {
-      const res = await fetch('/api/guest-access/verify-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          invitation_code: invitation.invitation_code,
-          otp: otpInput,
-        }),
-      });
-
-      const data = await res.json();
-
-      if (res.ok && data.success) {
-        setOtpVerified(true);
-        toast.success('OTP verified successfully!');
-      } else {
-        toast.error(data.error || 'Invalid OTP');
-        setOtpInput('');
-      }
-    } catch (error) {
-      toast.error('Failed to verify OTP');
-    } finally {
-      setVerifyingOtp(false);
     }
   };
 
@@ -270,57 +283,118 @@ export default function GuestQRPage({ params }) {
           </motion.div>
         )}
 
-        {/* L2 OTP Input Section */}
-        {securityLayer === 'L2' && !otpVerified && (
+        {/* L2 Flow - Waiting for Security to Scan */}
+        {securityLayer === 'L2' && !otpGenerated && !otpVerified && (
           <motion.div
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             className="mb-6"
           >
-            <div className="glass-effect rounded-2xl p-6 border border-orange-500/30 bg-gradient-to-br from-orange-500/10 to-amber-500/10">
-              <div className="flex items-center gap-3 mb-4">
-                <KeyRound className="w-6 h-6 text-orange-400" />
-                <div className="flex-1">
-                  <h3 className="text-lg font-bold text-orange-300">OTP Verification Required</h3>
-                  <p className="text-sm text-orange-400/80">Security will provide you with a 6-digit OTP</p>
-                </div>
-              </div>
-
-              <div className="flex gap-3">
-                <input
-                  type="text"
-                  maxLength={6}
-                  value={otpInput}
-                  onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ''))}
-                  placeholder="Enter 6-digit OTP"
-                  className="flex-1 px-4 py-3 bg-slate-900/50 border border-orange-500/30 rounded-xl text-orange-100 placeholder-orange-400/50 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-transparent text-center text-2xl font-mono tracking-widest"
-                />
-                <motion.button
-                  whileHover={{ scale: 1.02 }}
-                  whileTap={{ scale: 0.98 }}
-                  onClick={handleVerifyOTP}
-                  disabled={verifyingOtp || otpInput.length !== 6}
-                  className="px-6 py-3 bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 rounded-xl text-white font-semibold shadow-lg disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+            <div className="glass-effect rounded-2xl p-8 border border-orange-500/30 bg-gradient-to-br from-orange-500/10 to-amber-500/10">
+              <div className="text-center">
+                <motion.div
+                  animate={{ rotate: 360 }}
+                  transition={{ duration: 2, repeat: Infinity, ease: 'linear' }}
+                  className="w-20 h-20 rounded-full bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center mx-auto mb-6"
                 >
-                  {verifyingOtp ? (
-                    <div className="flex items-center gap-2">
-                      <div className="animate-spin rounded-full h-5 w-5 border-t-2 border-b-2 border-white"></div>
-                      <span>Verifying...</span>
-                    </div>
-                  ) : (
-                    'Verify'
-                  )}
-                </motion.button>
-              </div>
-
-              <div className="mt-4 p-3 bg-orange-500/10 rounded-lg border border-orange-500/20">
-                <p className="text-xs text-orange-300 text-center">
-                  💡 Ask the security personnel to generate an OTP for you
+                  <QrCode className="w-10 h-10 text-white" />
+                </motion.div>
+                
+                <h3 className="text-2xl font-bold text-orange-300 mb-3">
+                  Show QR Code to Security
+                </h3>
+                <p className="text-orange-400/80 mb-6 text-lg">
+                  Security personnel will scan your QR code below and generate an OTP
                 </p>
+
+                <div className="flex items-center justify-center gap-2 text-orange-300">
+                  <div className="animate-pulse">●</div>
+                  <div className="animate-pulse delay-100">●</div>
+                  <div className="animate-pulse delay-200">●</div>
+                  <span className="ml-2 text-sm">Waiting for security to scan...</span>
+                </div>
               </div>
             </div>
           </motion.div>
         )}
+
+        {/* L2 OTP Display Section - After Security Scans */}
+        <AnimatePresence>
+          {securityLayer === 'L2' && otpGenerated && !otpVerified && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9, y: -20 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9 }}
+              className="mb-6"
+            >
+              <div className="glass-effect rounded-2xl p-8 border border-orange-500/30 bg-gradient-to-br from-orange-500/10 to-amber-500/10 relative overflow-hidden">
+                {/* Animated sparkles */}
+                <motion.div
+                  animate={{ 
+                    scale: [1, 1.2, 1],
+                    opacity: [0.5, 1, 0.5]
+                  }}
+                  transition={{ duration: 2, repeat: Infinity }}
+                  className="absolute top-4 right-4"
+                >
+                  <Sparkles className="w-6 h-6 text-orange-400" />
+                </motion.div>
+
+                <div className="text-center">
+                  <div className="w-16 h-16 rounded-full bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center mx-auto mb-4">
+                    <CheckCircle className="w-8 h-8 text-white" />
+                  </div>
+                  
+                  <h3 className="text-2xl font-bold text-green-300 mb-2">
+                    OTP Generated by Security!
+                  </h3>
+                  <p className="text-orange-400/80 mb-6">
+                    Share this OTP with the security personnel
+                  </p>
+
+                  {/* Large OTP Display */}
+                  <div className="bg-slate-900/80 rounded-2xl p-8 mb-6 border border-orange-500/20">
+                    <p className="text-sm text-orange-400 mb-3 uppercase tracking-wider">Your OTP Code</p>
+                    <motion.div
+                      initial={{ scale: 0.8 }}
+                      animate={{ scale: 1 }}
+                      className="text-7xl font-mono font-bold text-orange-300 tracking-[0.3em] mb-4"
+                    >
+                      {displayOtp}
+                    </motion.div>
+                    <div className="flex items-center justify-center gap-2 text-orange-400/60 text-sm">
+                      <Clock className="w-4 h-4" />
+                      <span>Valid for 5 minutes</span>
+                    </div>
+                  </div>
+
+                  {/* Instructions */}
+                  <div className="bg-orange-500/10 rounded-xl p-4 border border-orange-500/20">
+                    <div className="flex items-start gap-3 text-left">
+                      <Phone className="w-5 h-5 text-orange-400 mt-0.5 flex-shrink-0" />
+                      <div className="text-sm text-orange-300 space-y-2">
+                        <p className="font-semibold">Next Steps:</p>
+                        <ul className="space-y-1 text-orange-300/80">
+                          <li>• Tell this OTP to the security personnel</li>
+                          <li>• Security will verify the OTP on their device</li>
+                          <li>• After verification, your QR will be approved</li>
+                        </ul>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Waiting indicator */}
+                  <div className="mt-6 flex items-center justify-center gap-2 text-orange-300">
+                    <div className="animate-pulse">●</div>
+                    <div className="animate-pulse delay-100">●</div>
+                    <div className="animate-pulse delay-200">●</div>
+                    <span className="ml-2 text-sm">Waiting for security to verify OTP...</span>
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* L2 OTP Verified Success */}
         {securityLayer === 'L2' && otpVerified && (
@@ -335,8 +409,8 @@ export default function GuestQRPage({ params }) {
                   <CheckCircle className="w-6 h-6 text-white" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-bold text-green-300">OTP Verified!</h3>
-                  <p className="text-sm text-green-400/80">You can now proceed to show your QR code</p>
+                  <h3 className="text-lg font-bold text-green-300">Access Approved!</h3>
+                  <p className="text-sm text-green-400/80">Security has verified your OTP. You may proceed.</p>
                 </div>
               </div>
             </div>
@@ -348,19 +422,8 @@ export default function GuestQRPage({ params }) {
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
           key={qrRefreshKey}
-          className={`glass-effect rounded-2xl p-8 border border-slate-800 mb-6 ${
-            securityLayer === 'L2' && !otpVerified ? 'opacity-50 pointer-events-none' : ''
-          }`}
+          className="glass-effect rounded-2xl p-8 border border-slate-800 mb-6"
         >
-          {securityLayer === 'L2' && !otpVerified && (
-            <div className="absolute inset-0 flex items-center justify-center z-10 bg-slate-900/50 backdrop-blur-sm rounded-2xl">
-              <div className="text-center">
-                <Lock className="w-16 h-16 text-orange-400 mx-auto mb-4" />
-                <p className="text-xl font-bold text-orange-300">Verify OTP to unlock QR code</p>
-              </div>
-            </div>
-          )}
-
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
             {/* QR Code */}
             <div className="flex flex-col items-center">
@@ -378,6 +441,14 @@ export default function GuestQRPage({ params }) {
                   <div className="absolute top-2 right-2 bg-green-500 rounded-full px-3 py-1 flex items-center gap-1 shadow-lg">
                     <RefreshCw className="w-3 h-3 text-white animate-spin" />
                     <span className="text-xs font-bold text-white">LIVE</span>
+                  </div>
+                )}
+
+                {/* L2 Status Indicator */}
+                {securityLayer === 'L2' && otpVerified && (
+                  <div className="absolute top-2 right-2 bg-green-500 rounded-full px-3 py-1 flex items-center gap-1 shadow-lg">
+                    <CheckCircle className="w-3 h-3 text-white" />
+                    <span className="text-xs font-bold text-white">VERIFIED</span>
                   </div>
                 )}
               </div>
@@ -536,10 +607,11 @@ export default function GuestQRPage({ params }) {
                   </>
                 ) : (
                   <>
-                    <li>• Ask security personnel to generate an OTP for you</li>
-                    <li>• Enter the OTP above to unlock your QR code</li>
-                    <li>• Show the verified QR code at the checkpoint</li>
-                    <li>• Carry a valid ID proof</li>
+                    <li>• Step 1: Show QR code to security personnel</li>
+                    <li>• Step 2: Security scans QR and generates OTP</li>
+                    <li>• Step 3: OTP appears on this screen automatically</li>
+                    <li>• Step 4: Tell the OTP to security for verification</li>
+                    <li>• Step 5: After verification, you can proceed</li>
                   </>
                 )}
               </ul>

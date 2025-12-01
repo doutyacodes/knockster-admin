@@ -26,7 +26,7 @@ export async function POST(request) {
     }
 
     const body = await request.json();
-    const { invitation_id, approval_status, rejection_reason, photo_url } = body;
+    const { invitation_id, approval_status, rejection_reason } = body;
 
     if (!invitation_id || !approval_status) {
       return NextResponse.json(
@@ -48,7 +48,6 @@ export async function POST(request) {
         rejection_reason: approval_status === 'REJECTED' ? rejection_reason : null,
         scan_timestamp: new Date(),
         approval_timestamp: new Date(),
-        photo_captured_url: photo_url,
       })
       .$returningId();
 
