@@ -1,13 +1,13 @@
-// app/api/mobile-api/visit/approve/route.js
+// knockster-entity-portal/app/api/mobile-api/visit/approve/route.js - UPDATE
 import { NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 import { verifyToken } from '@/lib/auth';
 import { db } from '@/lib/db';
 import {
-  visitInvitations,
   visitSecurityApprovals,
+  visitInvitations,
 } from '@/lib/schema';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 
 export async function POST(request) {
   try {
@@ -26,7 +26,12 @@ export async function POST(request) {
     }
 
     const body = await request.json();
-    const { invitation_id, approval_status, rejection_reason } = body;
+    const {
+      invitation_id,
+      approval_status,
+      rejection_reason,
+      photo_url,
+    } = body;
 
     if (!invitation_id || !approval_status) {
       return NextResponse.json(
@@ -35,59 +40,73 @@ export async function POST(request) {
       );
     }
 
-    // Create approval record
+    // Get invitation details
+    const [invitation] = await db
+      .select()
+      .from(visitInvitations)
+      .where(eq(visitInvitations.id, parseInt(invitation_id)))
+      .limit(1);
+
+    if (!invitation) {
+      return NextResponse.json(
+        { error: 'Invitation not found' },
+        { status: 404 }
+      );
+    }
+
+    // Create security approval record
     const [approval] = await db
       .insert(visitSecurityApprovals)
       .values({
-        visit_invitation_id: invitation_id,
+        visit_invitation_id: parseInt(invitation_id),
         checkpoint_id: payload.checkpoint_id,
-        security_layer: payload.security_layer,
-        approval_status,
         approved_by_personnel_id: payload.id,
-        approval_method: 'MOBILE_APP',
-        rejection_reason: approval_status === 'REJECTED' ? rejection_reason : null,
+        security_layer: payload.security_layer,
+        approval_status: approval_status,
+        rejection_reason: rejection_reason || null,
+        photo_url: photo_url || null,
         scan_timestamp: new Date(),
-        approval_timestamp: new Date(),
-      })
-      .$returningId();
+        approval_timestamp: approval_status !== 'PENDING' ? new Date() : null,
+      });
 
-    // Update visit status
+    // Update invitation status
     if (approval_status === 'APPROVED') {
       await db
         .update(visitInvitations)
         .set({
           visit_status: 'ACTIVE',
           actual_checkin_time: new Date(),
-          security_layer_used: payload.security_layer,
           updated_at: new Date(),
         })
-        .where(eq(visitInvitations.id, invitation_id));
+        .where(eq(visitInvitations.id, parseInt(invitation_id)));
 
       // TODO: Send Firebase notification to employee
-      const [invitation] = await db
-        .select()
-        .from(visitInvitations)
-        .where(eq(visitInvitations.id, invitation_id))
-        .limit(1);
-
-      if (invitation && invitation.employee_phone) {
-        // await sendFirebaseMessage(
-        //   invitation.employee_phone,
-        //   `${invitation.guest_name} has arrived and checked in at ${payload.checkpoint_name}`
-        // );
-        console.log(`Notification sent to ${invitation.employee_phone}`);
-      }
+      console.log(
+        `Notification: ${invitation.guest_name} has arrived at ${payload.checkpoint_name}`
+      );
+    } else if (approval_status === 'REJECTED') {
+      await db
+        .update(visitInvitations)
+        .set({
+          visit_status: 'CANCELLED',
+          is_cancelled: true,
+          cancellation_reason: rejection_reason,
+          cancelled_at: new Date(),
+          updated_at: new Date(),
+        })
+        .where(eq(visitInvitations.id, parseInt(invitation_id)));
     }
 
     return NextResponse.json({
       success: true,
-      approval_id: approval.id,
-      message: approval_status === 'APPROVED' 
-        ? 'Visit approved successfully' 
-        : 'Visit rejected',
+      approval_id: approval.insertId,
+      message:
+        approval_status === 'APPROVED'
+          ? 'Visitor approved successfully'
+          : 'Visitor rejected',
     });
   } catch (error) {
-    console.error('Approve visit error:', error);
+    console.error('Visit approval error:', error);
     return NextResponse.json(
       { error: 'Failed to process approval' },
       { status: 500 }

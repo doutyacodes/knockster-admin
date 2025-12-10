@@ -1,4 +1,4 @@
-// app/api/mobile-api/qr/verify/route.js
+// knockster-entity-portal/app/api/mobile-api/qr/verify/route.js - UPDATE FOR L3
 import { NextResponse } from "next/server";
 import { headers } from "next/headers";
 import { verifyToken } from "@/lib/auth";
@@ -11,7 +11,6 @@ import {
   blacklist,
 } from "@/lib/schema";
 import { eq, and, or } from "drizzle-orm";
-import moment from "moment-timezone"; // <-- added
 
 export async function POST(request) {
   try {
@@ -39,7 +38,7 @@ export async function POST(request) {
       );
     }
 
-    // Parse QR JSON
+    // Parse QR code
     let qrInfo;
     try {
       qrInfo = JSON.parse(qr_data);
@@ -51,6 +50,7 @@ export async function POST(request) {
     }
 
     const invitationCode = qrInfo.invitation_code || qrInfo.code;
+
     if (!invitationCode) {
       return NextResponse.json(
         { error: "Invalid QR code - missing invitation code" },
@@ -58,7 +58,7 @@ export async function POST(request) {
       );
     }
 
-    // Fetch invitation
+    // Find invitation
     const [invitation] = await db
       .select()
       .from(visitInvitations)
@@ -78,7 +78,7 @@ export async function POST(request) {
       );
     }
 
-    // Blacklist check
+    // Check if guest is blacklisted
     const [blacklistEntry] = await db
       .select()
       .from(blacklist)
@@ -106,38 +106,32 @@ export async function POST(request) {
       );
     }
 
-    // Cancelled
+    // Check if cancelled
     if (invitation.is_cancelled) {
       return NextResponse.json(
-        {
+        { 
           success: false,
-          error: "Invitation has been cancelled",
-          requires_action: "REJECT",
+          error: "Invitation has been cancelled", 
+          requires_action: "REJECT" 
         },
         { status: 400 }
       );
     }
 
-    // 🚀 EXPIRY CHECK USING MOMENT-TIMEZONE (IST)
-    const nowIST = moment().tz("Asia/Kolkata").valueOf();
-    const endIST = moment(invitation.expected_end_time)
-      .tz("Asia/Kolkata")
-      .valueOf();
-
-    console.log("Now (IST):", nowIST, "Invitation End (IST):", endIST);
-
-    if (endIST < nowIST) {
+    // Check if expired
+    const now = new Date();
+    if (new Date(invitation.expected_end_time) < now) {
       return NextResponse.json(
-        {
+        { 
           success: false,
-          error: "Invitation has expired",
-          requires_action: "REJECT",
+          error: "Invitation has expired", 
+          requires_action: "REJECT" 
         },
         { status: 400 }
       );
     }
 
-    // Get checkpoint details
+    // Get checkpoint info with security layer
     const [checkpoint] = await db
       .select({
         id: securityCheckpoints.id,
@@ -156,13 +150,20 @@ export async function POST(request) {
       .limit(1);
 
     if (!checkpoint) {
-      return NextResponse.json({ error: "Invalid checkpoint" }, { status: 403 });
+      return NextResponse.json(
+        {
+          error: "Invalid checkpoint",
+        },
+        { status: 403 }
+      );
     }
 
+    // Determine security requirements
+    const securityLayer = checkpoint.security_layer;
     const requiresOTP = checkpoint.requires_otp;
     const requiresAadhaar = checkpoint.requires_aadhaar;
 
-    // Aadhaar verification requirement
+    // Check Aadhaar requirement
     if (requiresAadhaar && !invitation.is_aadhaar_verified) {
       return NextResponse.json(
         {
@@ -174,7 +175,25 @@ export async function POST(request) {
       );
     }
 
-    // Already approved?
+    // Generate OTP and send to visitor's phone for L2
+    if (requiresOTP && securityLayer !== 'L3') {
+      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+      const otpExpiry = new Date(Date.now() + 5 * 60 * 1000);
+
+      await db
+        .update(visitInvitations)
+        .set({
+          otp_code: otp,
+          otp_generated_at: new Date(),
+          updated_at: new Date(),
+        })
+        .where(eq(visitInvitations.id, invitation.id));
+
+      // TODO: Send OTP to visitor via SMS
+      console.log(`OTP for visitor ${invitation.guest_phone}: ${otp}`);
+    }
+
+    // Check if already approved at this checkpoint
     const [existingApproval] = await db
       .select()
       .from(visitSecurityApprovals)
@@ -205,7 +224,7 @@ export async function POST(request) {
         visit_status: invitation.visit_status,
       },
       security_requirements: {
-        layer: checkpoint.security_layer,
+        layer: securityLayer,
         requires_otp: requiresOTP,
         requires_aadhaar: requiresAadhaar,
       },
